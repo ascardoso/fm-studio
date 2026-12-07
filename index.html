@@ -35,6 +35,8 @@ button{cursor:pointer} button:disabled{opacity:.45;cursor:default}
 .monitor{height:200px;overflow:auto;background:#0f131a;border:1px solid var(--border);border-radius:6px;padding:8px;font:12px/1.5 ui-monospace,Menlo,monospace;white-space:pre-wrap;margin:10px 0}
 .voices{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:4px 14px;margin:8px 0 0;font:13px ui-monospace,Menlo,monospace}
 .msg{border-top:1px solid var(--border);padding:10px 0}
+.slots{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:0 12px;margin:10px 0}
+.voice.empty{color:var(--muted)}
 #message{position:sticky;bottom:0;background:var(--bg);border-top:1px solid var(--border);padding:8px 2px;margin:0;z-index:6}
 </style>
 </head>
@@ -103,6 +105,29 @@ button{cursor:pointer} button:disabled{opacity:.45;cursor:default}
     <pre id="monitor" class="monitor"></pre>
     <button id="clearMonitor">Clear monitor</button>
   </details>
+  <section class="card" id="builderCard">
+    <h2>Bank builder</h2>
+    <div class="actions">
+      <label class="muted">Bank name <input id="bName" type="text" value="New bank" maxlength="60" style="width:200px"></label>
+      <span id="bCount" class="status"></span>
+    </div>
+    <p class="status">Pick a slot below, pick a voice in the library, then press <b>Put voice in slot</b>. Or press <b>Add voice</b> to drop it into the first empty slot.</p>
+    <div id="bSlots" class="slots"></div>
+    <div class="actions">
+      <button id="bPut" title="Copy the voice selected in the library into the selected slot, then move to the next slot">Put voice in slot</button>
+      <button id="bAdd" title="Copy the voice selected in the library into the first empty slot">Add voice</button>
+      <button id="bClearSlot">Clear slot</button>
+      <button id="bUp" title="Swap the selected slot with the one above">Move up</button>
+      <button id="bDown" title="Swap the selected slot with the one below">Move down</button>
+    </div>
+    <div class="actions" style="margin-top:8px">
+      <button id="bFill" title="Fill every empty slot with a standard INIT VOICE">Fill empty with INIT VOICE</button>
+      <button id="bLoad" title="Copy the library group of the selected voice into the builder">Load selected group</button>
+      <button id="bClearAll">Clear all</button>
+      <button id="bSave" title="Save the 32 slots as a new group in the library">Save as bank in library</button>
+    </div>
+    <p class="status">A saved bank is a normal library group, so Export bank and Send bank to synth work on it.</p>
+  </section>
   <section class="card">
     <h2 id="voiceTitle">Voice</h2>
     <div id="voiceDetail"><span class="muted">Select a voice in the library.</span></div>
@@ -212,6 +237,16 @@ function compareBanks(sent,got) {
       diffs.push({slot:i+1,bytes:off.length,offsets:off.slice(0,6),unusedBitsOnly:sn.every((b,k)=>b===gn[k])}); }
   });
   return {exact:diffs.length===0, same:diffs.every(d=>d.unusedBitsOnly), diffs};
+}
+/* Standard INIT VOICE: algorithm 1, only OP1 audible, flat pitch EG, LFO speed 35 / PMS 3, transpose C3. */
+function dxInitVoice() {
+  const u=[];
+  for(let i=0;i<6;i++) {                          // blocks are listed OP6 first, so the last block is OP1
+    u.push(99,99,99,99, 99,99,99,0, 39,0,0,0,0, 0,0,0, i===5?99:0, 0,1,0,7);
+  }
+  u.push(99,99,99,99, 50,50,50,50, 0,0,1, 35,0,0,0,1,0,3, 24);
+  u.push(..."INIT VOICE".split("").map(c=>c.charCodeAt(0)));
+  return dxPack(u);
 }
 /* ===DX7-END=== */
 
@@ -370,7 +405,7 @@ function persistLibrary() {
   if(!tinvoke||!libReady) return;
   clearTimeout(saveTimer);
   saveTimer=setTimeout(async()=>{
-    try { await tinvoke("library_save",{json:JSON.stringify({format:"fm-studio-library",version:1,voices:library.voices})}); }
+    try { await tinvoke("library_save",{json:JSON.stringify({format:"fm-studio-library",version:1,voices:library.voices,builder:builderState()})}); }
     catch(err) { say("Auto-save failed: "+err); }
   },400);
 }
@@ -455,11 +490,89 @@ async function libraryInit() {
       if(!Array.isArray(data.voices)) throw Error("unrecognised library file");
       library.voices=data.voices.filter(v=>v&&Array.isArray(v.raw)&&v.raw.length===128&&typeof v.bank==="string"&&v.id);
       selectedId=library.voices[0]?.id??null; renderLibrary(); renderVoice();
+      loadBuilder(data.builder); renderBuilder();
       say("Library loaded from "+r.path+" ("+library.voices.length+" voices).");
     }
     libReady=true;
   } catch(err) { say("Could not read the saved library ("+(err.message||err)+"). Auto-save is off so the file is not overwritten."); }
 }
+
+/* ===BUILDER-BEGIN=== */
+let bSlots=new Array(32).fill(null), bSel=0;     // each slot: 128 packed bytes or null
+const validRaw=r=>Array.isArray(r)&&r.length===128&&r.every(x=>Number.isInteger(x)&&x>=0&&x<=0x7F);
+const builderState=()=>({name:$("bName").value,slots:bSlots});
+function loadBuilder(b) {
+  if(!b||!Array.isArray(b.slots)||b.slots.length!==32) return;
+  bSlots=b.slots.map(r=>validRaw(r)?[...r]:null);
+  if(typeof b.name==="string") $("bName").value=b.name;
+}
+const bFilled=()=>bSlots.filter(Boolean).length;
+function renderBuilder() {
+  const host=$("bSlots"); host.innerHTML="";
+  bSlots.forEach((raw,i)=>{
+    const b=document.createElement("button");
+    b.className="voice"+(i===bSel?" selected":"")+(raw?"":" empty");
+    b.textContent=String(i+1).padStart(2,"0")+"  "+(raw?dxName(raw.slice(118,128)):"(empty)");
+    b.onclick=()=>{ bSel=i; renderBuilder(); };
+    host.appendChild(b);
+  });
+  $("bCount").textContent=bFilled()+" of 32 slots filled";
+}
+function builderChanged() { persistLibrary(); renderBuilder(); }
+function libraryRaw() {                          // copy of the library's selected voice, or null (with a message)
+  const v=currentVoice(); if(!v) { say("Select a voice in the library first."); return null; }
+  return [...v.raw];
+}
+$("bName").oninput=()=>persistLibrary();
+$("bPut").onclick=()=>{
+  const raw=libraryRaw(); if(!raw) return;
+  bSlots[bSel]=raw;
+  const name=dxName(raw.slice(118,128)), slot=bSel+1;
+  bSel=Math.min(31,bSel+1); builderChanged();
+  say("Put '"+name+"' in slot "+slot+".");
+};
+$("bAdd").onclick=()=>{
+  const raw=libraryRaw(); if(!raw) return;
+  const i=bSlots.findIndex(x=>!x);
+  if(i<0) return say("All 32 slots are filled. Select a slot and use Put voice in slot to replace one.");
+  bSlots[i]=raw; bSel=i; builderChanged();
+  say("Added '"+dxName(raw.slice(118,128))+"' to slot "+(i+1)+".");
+};
+$("bClearSlot").onclick=()=>{ bSlots[bSel]=null; builderChanged(); say("Cleared slot "+(bSel+1)+"."); };
+function bSwap(d) {
+  const j=bSel+d; if(j<0||j>31) return;
+  [bSlots[bSel],bSlots[j]]=[bSlots[j],bSlots[bSel]]; bSel=j; builderChanged();
+}
+$("bUp").onclick=()=>bSwap(-1);
+$("bDown").onclick=()=>bSwap(1);
+$("bFill").onclick=()=>{
+  const n=32-bFilled(); if(!n) return say("No empty slots.");
+  bSlots=bSlots.map(r=>r||dxInitVoice()); builderChanged();
+  say("Filled "+n+" empty slot(s) with INIT VOICE.");
+};
+async function askOk(q) { return tdialog?.ask?await tdialog.ask(q,{title:"FM Studio"}):confirm(q); }
+$("bLoad").onclick=async()=>{
+  const v=currentVoice(); if(!v) return say("Select a voice in the library first.");
+  const g=groupVoices(v.bank);
+  if(bFilled()&&!await askOk("Replace the builder's "+bFilled()+" filled slot(s) with the group '"+v.bank+"'?")) return say("Load cancelled.");
+  bSlots=new Array(32).fill(null); g.slice(0,32).forEach((x,i)=>{ bSlots[i]=[...x.raw]; });
+  bSel=0; $("bName").value=v.bank+" copy"; builderChanged();
+  say("Loaded '"+v.bank+"' ("+Math.min(32,g.length)+" voice(s)) into the builder.");
+};
+$("bClearAll").onclick=async()=>{
+  if(bFilled()&&!await askOk("Clear all "+bFilled()+" filled slot(s) in the builder?")) return;
+  bSlots=new Array(32).fill(null); bSel=0; builderChanged(); say("Builder cleared.");
+};
+$("bSave").onclick=()=>{
+  const empty=32-bFilled();
+  if(empty) return say(empty+" slot(s) are still empty. A bank needs exactly 32 voices: fill them, or use Fill empty with INIT VOICE.");
+  const name=$("bName").value.trim()||"New bank";
+  const res=addGroup(name,bSlots);
+  if(res.status==="duplicate") return say("'"+name+"' is already in the library with exactly these voices.");
+  selectedId=groupVoices(res.bank)[0].id; persistLibrary(); renderLibrary(); renderVoice();
+  say("Saved '"+res.bank+"' to the library (32 voices). Export bank or Send bank to synth now work on it.");
+};
+/* ===BUILDER-END=== */
 
 /* ===SEND-BEGIN=== */
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -561,7 +674,7 @@ $("clearMonitor").onclick=()=>{ logLines.length=0; $("monitor").textContent=""; 
 
 updateStatus();
 if(tinvoke) refreshPorts();
-renderLibrary(); renderVoice(); libraryInit();
+renderLibrary(); renderVoice(); renderBuilder(); libraryInit();
 </script>
 </body>
 </html>
