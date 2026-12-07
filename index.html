@@ -1,0 +1,567 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>FM Studio</title>
+<style>
+:root{color-scheme:dark;--bg:#12161d;--panel:#1a202b;--border:#2c3646;--text:#e6ebf2;--muted:#93a0b4;--accent:#83b9ff}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.45 system-ui,sans-serif;background:var(--bg);color:var(--text)}
+header{padding:14px 20px;border-bottom:1px solid var(--border)}
+h1{margin:0;font-size:20px} small{color:var(--muted)}
+.layout{display:grid;grid-template-columns:300px minmax(0,1fr);gap:14px;max-width:1400px;margin:0 auto;padding:16px;align-items:start}
+aside{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow:auto}
+main{display:grid;gap:14px;min-width:0}
+details.group{margin:6px 0} details.group>summary{font-size:13px;opacity:.9}
+.voice{display:block;width:100%;text-align:left;margin-top:4px;padding:5px 8px;font:12px ui-monospace,Menlo,monospace}
+.voice.selected{border-color:var(--accent);background:#1f3150}
+table.params{border-collapse:collapse;font:12px ui-monospace,Menlo,monospace;margin-top:8px;width:100%}
+table.params th,table.params td{border:1px solid var(--border);padding:3px 6px;text-align:right;white-space:nowrap}
+table.params th{background:#232c3a;color:var(--muted);font-weight:600}
+.kv{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:4px 16px;margin:8px 0;font:13px ui-monospace,Menlo,monospace}
+.kv span b{color:var(--muted);font-weight:400}
+@media(max-width:900px){.layout{grid-template-columns:1fr}aside{position:static;max-height:none}}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:14px}
+.card h2{margin:0 0 10px;font-size:15px}
+summary{cursor:pointer;font-weight:600}
+.actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+button,select,input{font:inherit;color:var(--text);background:#232c3a;border:1px solid var(--border);border-radius:6px;padding:6px 10px}
+button{cursor:pointer} button:disabled{opacity:.45;cursor:default}
+.connbar{position:sticky;top:0;z-index:6;padding:10px 14px}
+.connbar select{max-width:230px}
+.dot{color:#4a5568;font-size:12px;white-space:nowrap}.dot.on{color:#8fdca0}
+.status,.muted{color:var(--muted)} .ok{color:#8fdca0} .bad{color:#ff9b9b}
+.monitor{height:200px;overflow:auto;background:#0f131a;border:1px solid var(--border);border-radius:6px;padding:8px;font:12px/1.5 ui-monospace,Menlo,monospace;white-space:pre-wrap;margin:10px 0}
+.voices{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:4px 14px;margin:8px 0 0;font:13px ui-monospace,Menlo,monospace}
+.msg{border-top:1px solid var(--border);padding:10px 0}
+#message{position:sticky;bottom:0;background:var(--bg);border-top:1px solid var(--border);padding:8px 2px;margin:0;z-index:6}
+</style>
+</head>
+<body>
+<header>
+  <h1>FM Studio</h1>
+  <small>Librarian for Yamaha DX7-format synths (TX7 first)</small>
+</header>
+<div class="layout">
+<aside class="card" aria-label="Library">
+  <h2>Library</h2>
+  <input id="search" type="search" placeholder="Search voices" style="width:100%">
+  <div id="voiceList"></div>
+  <div class="actions" style="margin-top:10px">
+    <button id="exportBank" title="Save the selected voice's group as a 32-voice bank .syx">Export bank…</button>
+    <button id="exportVoice" title="Save the selected voice as a single-voice .syx">Export voice…</button>
+    <button id="deleteGroup">Delete group</button>
+  </div>
+  <div class="actions" style="margin-top:8px">
+    <button id="sendBank" title="Send the selected voice's 32-voice group to the synth (overwrites its memory)">Send bank to synth…</button>
+    <label class="muted"><input type="checkbox" id="verifyBank" checked> verify by reading back</label>
+    <button id="verifyNow" title="Read the synth's bank and compare it with the selected group (read-only)">Verify bank on synth</button>
+  </div>
+  <p class="status" id="libInfo"></p>
+</aside>
+<main>
+  <section class="card connbar" aria-label="MIDI connection">
+    <div class="actions">
+      <select id="outSelect" aria-label="Output port" title="Output port (to the synth's MIDI IN)"></select>
+      <select id="inSelect" aria-label="Input port" title="Input port (from the synth's MIDI OUT)"></select>
+      <button id="midiRefresh">Refresh</button>
+      <button id="outConnect">Connect out</button>
+      <button id="inConnect">Connect in</button>
+      <button id="midiDisconnect">Disconnect</button>
+      <span id="midiStatus" class="status">MIDI not connected</span>
+      <span id="rxDot" class="dot" title="Lit while anything arrives on the MIDI input. DX-family synths normally send Active Sensing about three times a second, so a dark light with the synth on suggests the cable from its MIDI OUT.">● IN</span>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Capture from the synth</h2>
+    <div class="actions">
+      <label class="muted">Device channel <input id="devChannel" type="number" min="1" max="16" value="1" style="width:64px"></label>
+      <button id="reqBank">Request 32-voice bank</button>
+      <button id="reqVoice">Request single voice</button>
+      <button id="testNote" title="Plays C4 on the device channel: checks that the Mac can reach the synth">Play test note</button>
+      <button id="allNotesOff">All notes off</button>
+    </div>
+    <p class="status">On the synth, set SYS INFO to AVAILABLE first (and memory protect OFF if it doesn't answer);
+      check the synth's manual for the exact steps. You can also start a dump from the synth's front panel.</p>
+    <p id="diag" class="status"></p>
+  </section>
+
+  <section class="card">
+    <h2>SysEx file</h2>
+    <div class="actions">
+      <button id="openSyx">Open .syx…</button>
+      <button id="addLib" disabled>Add to library</button>
+      <button id="saveSyx" disabled>Save last dump as .syx…</button>
+    </div>
+    <div id="analysis"></div>
+  </section>
+
+  <details class="card">
+    <summary>Monitor</summary>
+    <pre id="monitor" class="monitor"></pre>
+    <button id="clearMonitor">Clear monitor</button>
+  </details>
+  <section class="card">
+    <h2 id="voiceTitle">Voice</h2>
+    <div id="voiceDetail"><span class="muted">Select a voice in the library.</span></div>
+  </section>
+  <p id="message" class="status" role="status">Ready.</p>
+</main>
+</div>
+<input type="file" id="syxInput" accept=".syx" hidden>
+
+<script>
+const $=id=>document.getElementById(id);
+const T=window.__TAURI__, tinvoke=T?.core?.invoke, tdialog=T?.dialog, tevent=T?.event;
+const hex=b=>b.map(x=>x.toString(16).padStart(2,"0").toUpperCase()).join(" ");
+const say=t=>{$("message").textContent=t;};
+const logLines=[];
+function monitorLog(t) {
+  logLines.push(new Date().toLocaleTimeString()+"  "+t);
+  if(logLines.length>300) logLines.shift();
+  const m=$("monitor"); m.textContent=logLines.join("\n"); m.scrollTop=m.scrollHeight;
+}
+
+/* ===DX7-BEGIN=== */
+/* DX7-format SysEx (TX7, DX7). Verified against a real TX7 bank and single-voice dump:
+   header, checksum, names, packed layout, and byte-identical pack/unpack of all 32 voices.
+   Parameter MEANINGS still need checking against the synth's display. */
+const DX7_BANK_LEN=4104, DX7_VOICE_LEN=163;
+const dxChecksum=data=>(-(data.reduce((a,b)=>a+b,0)))&0x7F;
+const dxName=bytes=>bytes.map(c=>c>=32&&c<127?String.fromCharCode(c):"?").join("").trimEnd();
+function dxUnpack(v) {                              // 128 packed bytes -> 155-byte single-voice layout
+  const o=[];
+  for(let op=0;op<6;op++) {
+    const p=v.slice(op*17,op*17+17);
+    o.push(...p.slice(0,8),p[8],p[9],p[10],p[11]&3,(p[11]>>2)&3,p[12]&7,p[13]&3,(p[13]>>2)&7,p[14],p[15]&1,(p[15]>>1)&31,p[16],(p[12]>>3)&15);
+  }
+  o.push(...v.slice(102,110),v[110],v[111]&7,(v[111]>>3)&1,v[112],v[113],v[114],v[115],v[116]&1,(v[116]>>1)&7,(v[116]>>4)&7,v[117],...v.slice(118,128));
+  return o;
+}
+function dxPack(u) {                                // 155 bytes -> 128 packed bytes
+  const v=[];
+  for(let op=0;op<6;op++) {
+    const q=u.slice(op*21,op*21+21);
+    v.push(...q.slice(0,8),q[8],q[9],q[10],q[11]|(q[12]<<2),q[13]|(q[20]<<3),q[14]|(q[15]<<2),q[16],q[17]|(q[18]<<1),q[19]);
+  }
+  v.push(...u.slice(126,134),u[134],u[135]|(u[136]<<3),u[137],u[138],u[139],u[140],u[141]|(u[142]<<1)|(u[143]<<4),u[144],...u.slice(145,155));
+  return v;
+}
+function parseDx7(b) {
+  if(b[0]!==0xF0||b[b.length-1]!==0xF7) return {kind:"unknown",note:"not a framed SysEx message"};
+  if(b[1]!==0x43) return {kind:"unknown",note:"not a Yamaha message (ID "+hex([b[1]])+")"};
+  const channel=(b[2]&0x0F)+1, fmt=b[3];
+  if(fmt===0x09&&b.length===DX7_BANK_LEN&&b[4]===0x20&&b[5]===0x00) {
+    const data=b.slice(6,6+4096);
+    return {kind:"32-voice bank",channel,checksumOk:dxChecksum(data)===b[6+4096],raws:Array.from({length:32},(_,i)=>data.slice(i*128,(i+1)*128))};
+  }
+  if(fmt===0x00&&b.length===DX7_VOICE_LEN&&b[4]===0x01&&b[5]===0x1B) {
+    const data=b.slice(6,6+155);
+    return {kind:"single voice",channel,checksumOk:dxChecksum(data)===b[6+155],raws:[dxPack(data)]};
+  }
+  return {kind:"unknown",channel,note:"format "+hex([fmt])+", "+b.length+" bytes"};
+}
+function analyzeDx7(b) {
+  const p=parseDx7(b);
+  return p.raws?{...p,voices:p.raws.map(r=>dxName(r.slice(118,128)))}:p;
+}
+const buildBankMessage=(raws,ch=0)=>{ const d=raws.flat(); return [0xF0,0x43,ch,0x09,0x20,0x00,...d,dxChecksum(d),0xF7]; };
+const buildVoiceMessage=(raw,ch=0)=>{ const u=dxUnpack(raw); return [0xF0,0x43,ch,0x00,0x01,0x1B,...u,dxChecksum(u),0xF7]; };
+const NOTE_NAMES=["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"];
+const LFO_WAVES=["Triangle","Saw down","Saw up","Square","Sine","Sample & hold"], CURVES=["-LIN","-EXP","+EXP","+LIN"];
+function describeVoice(raw) {                       // display-only view; raw bytes stay the source of truth
+  const u=dxUnpack(raw);
+  const ops=Array.from({length:6},(_,i)=>{ const o=i*21; return {
+    n:6-i, rates:u.slice(o,o+4), levels:u.slice(o+4,o+8), bp:u[o+8], ld:u[o+9], rd:u[o+10], lc:u[o+11], rc:u[o+12],
+    rs:u[o+13], ams:u[o+14], kvs:u[o+15], ol:u[o+16], fixed:u[o+17]===1, coarse:u[o+18], fine:u[o+19], detune:u[o+20]}; });
+  return {name:dxName(u.slice(145,155)), algorithm:(u[134]&31)+1, feedback:u[135]&7, oscSync:u[136]===1,
+    lfo:{speed:u[137],delay:u[138],pmd:u[139],amd:u[140],sync:u[141]===1,wave:u[142],pms:u[143]},
+    transpose:u[144], pitchEg:{rates:u.slice(126,130),levels:u.slice(130,134)}, ops};
+}
+const transposeName=n=>NOTE_NAMES[n%12]+(1+Math.floor(n/12));
+function splitSysex(bytes) {                       // every F0..F7 message in a byte stream
+  const out=[]; let cur=null;
+  for(const b of bytes) {
+    if(b===0xF0) cur=[b]; else if(cur) { cur.push(b); if(b===0xF7) { out.push(cur); cur=null; } }
+  }
+  return out;
+}
+function makeAssembler(onMessage) {                // rebuilds SysEx that arrives in chunks
+  let buf=null;
+  return bytes=>{
+    const data=bytes.filter(b=>b<0xF8);            // real-time bytes (e.g. Active Sensing) can appear anywhere
+    if(!data.length) return;
+    if(data[0]===0xF0) buf=[];
+    if(!buf) return;
+    buf.push(...data);
+    if(data[data.length-1]===0xF7) { const m=buf; buf=null; onMessage(m); }
+  };
+}
+/* Bits the packed layout does not use. A synth may clear them, so a read-back can differ only there. */
+const DX_MASKS=(()=>{ const m=new Array(128).fill(0x7F);
+  for(let op=0;op<6;op++) { m[op*17+11]=0x0F; m[op*17+13]=0x1F; m[op*17+15]=0x3F; }
+  m[110]=0x1F; m[111]=0x0F; return m; })();
+const dxNormalize=raw=>raw.map((b,i)=>b&DX_MASKS[i]);
+function compareBanks(sent,got) {
+  const diffs=[];
+  sent.forEach((s,i)=>{
+    const g=got[i], off=[]; s.forEach((b,k)=>{ if(b!==g[k]) off.push(k); });
+    if(off.length) { const sn=dxNormalize(s), gn=dxNormalize(g);
+      diffs.push({slot:i+1,bytes:off.length,offsets:off.slice(0,6),unusedBitsOnly:sn.every((b,k)=>b===gn[k])}); }
+  });
+  return {exact:diffs.length===0, same:diffs.every(d=>d.unusedBitsOnly), diffs};
+}
+/* ===DX7-END=== */
+
+/* ===LIB-BEGIN=== */
+let library={voices:[]}, selectedId=null;
+const uid=()=>crypto.randomUUID();
+const groupNames=()=>[...new Set(library.voices.map(v=>v.bank))];
+const groupVoices=g=>library.voices.filter(v=>v.bank===g);
+const sameRaws=(a,b)=>a.length===b.length&&a.every((v,i)=>JSON.stringify(v.raw)===JSON.stringify(b[i].raw));
+function addGroup(bank,raws) {                      // returns {status, bank, count}
+  const existing=groupVoices(bank);
+  if(existing.length&&sameRaws(existing,raws.map(raw=>({raw})))) return {status:"duplicate",bank,count:0};
+  let name=bank,n=2; while(groupNames().includes(name)) name=bank+" ("+n++ +")";
+  raws.forEach(raw=>library.voices.push({id:uid(),bank:name,raw:[...raw]}));
+  return {status:"added",bank:name,count:raws.length};
+}
+function importDump(bytes,label) {                  // every voice in every message of a byte stream
+  const out=[]; let msgs=splitSysex(bytes);
+  msgs.forEach((m,i)=>{
+    const p=parseDx7(m);
+    if(p.raws) out.push(addGroup(msgs.length>1?label+" #"+(i+1):label,p.raws));
+  });
+  return out;
+}
+/* ===LIB-END=== */
+
+let lastDump=null, lastSource="", replyTimer=null;
+function showDump(bytes,source) {
+  lastSource=(source||"capture").replace(/^(Opened|Received from the synth)\s*/,"")||("TX7 capture "+new Date().toISOString().slice(0,16).replace("T"," ")); lastDump=bytes; $("saveSyx").disabled=false; $("addLib").disabled=false;
+  const msgs=splitSysex(bytes), host=$("analysis"); host.innerHTML="";
+  if(!msgs.length) { host.textContent="No SysEx messages found ("+bytes.length+" bytes)."; return; }
+  msgs.forEach((m,i)=>{
+    const a=analyzeDx7(m), box=document.createElement("div"); box.className="msg";
+    const head=document.createElement("div");
+    head.textContent=(msgs.length>1?"Message "+(i+1)+" of "+msgs.length+": ":"")+a.kind+" · "+m.length+" bytes"+(a.channel?" · channel "+a.channel:"");
+    if(a.checksumOk!==undefined) {
+      const cs=document.createElement("span"); cs.className=a.checksumOk?"ok":"bad";
+      cs.textContent="  checksum "+(a.checksumOk?"OK":"BAD"); head.appendChild(cs);
+    }
+    box.appendChild(head);
+    if(a.note) { const n=document.createElement("div"); n.className="muted"; n.textContent=a.note; box.appendChild(n); }
+    if(a.voices) {
+      const g=document.createElement("div"); g.className="voices";
+      a.voices.forEach((v,k)=>{ const s=document.createElement("span"); s.textContent=String(k+1).padStart(2,"0")+"  "+v; g.appendChild(s); });
+      box.appendChild(g);
+    }
+    host.appendChild(box);
+  });
+  say((source||"Loaded")+": "+bytes.length+" bytes, "+msgs.length+" message(s).");
+}
+
+/* ---------- MIDI ---------- */
+const midiNames={out:null,in:null};
+function updateStatus() {
+  $("midiStatus").textContent=tinvoke?"MIDI out: "+(midiNames.out||"—")+" · in: "+(midiNames.in||"—"):"MIDI unavailable (not running in Tauri)";
+}
+async function call(cmd,args) {
+  if(!tinvoke) { say("MIDI needs the Tauri app (not a plain browser)."); return null; }
+  try { return await tinvoke(cmd,args); }
+  catch(err) { say("Error: "+err); monitorLog("ERROR "+err); return null; }
+}
+function fillSelect(sel,ports) {
+  sel.innerHTML="";
+  if(!ports||!ports.length) { const o=document.createElement("option"); o.value=""; o.textContent="No ports found"; sel.appendChild(o); return; }
+  ports.forEach(p=>{ const o=document.createElement("option"); o.value=p.index; o.textContent=p.name; sel.appendChild(o); });
+}
+async function refreshPorts() {
+  fillSelect($("outSelect"),await call("midi_list_ports"));
+  fillSelect($("inSelect"),await call("midi_list_inputs"));
+}
+const pickPort=sel=>sel.value===""?null:{index:Number(sel.value),name:sel.options[sel.selectedIndex].textContent};
+$("midiRefresh").onclick=async()=>{ await refreshPorts(); say("Port list refreshed."); };
+$("outConnect").onclick=async()=>{
+  const p=pickPort($("outSelect")); if(!p) return say("No output port selected.");
+  const r=await call("midi_connect_output",{index:p.index}); if(r){ midiNames.out=p.name; updateStatus(); say(r); }
+};
+$("inConnect").onclick=async()=>{
+  const p=pickPort($("inSelect")); if(!p) return say("No input port selected.");
+  const r=await call("midi_connect_input",{index:p.index}); if(r){ midiNames.in=p.name; uiEvents=0; updateStatus(); say(r); }
+};
+$("midiDisconnect").onclick=async()=>{
+  await call("midi_disconnect_output"); await call("midi_disconnect_input");
+  midiNames.out=midiNames.in=null; updateStatus(); say("MIDI disconnected.");
+};
+
+const assemble=makeAssembler(msg=>{
+  clearTimeout(replyTimer);
+  monitorLog("SysEx complete: "+msg.length+" bytes");
+  showDump(msg,"Received from the synth");
+  checkVerify(msg);
+});
+/* ===RX-BEGIN=== */
+let lastRx=0;
+const rxAlive=(now,last)=>last>0&&now-last<1500;
+setInterval(()=>$("rxDot").classList.toggle("on",rxAlive(Date.now(),lastRx)),400);
+/* ===RX-END=== */
+/* ===DIAG-BEGIN=== */
+let uiEvents=0;
+function diagText(s,ui) {                           // s = counters from the Rust input callback, ui = events the page has received
+  let t="Input diagnostics: Rust received "+s.messages+" message(s) ("+s.bytes+" bytes, "+s.sysex+" SysEx); the page received "+ui+" event(s)";
+  if(s.emit_errors) t+="; "+s.emit_errors+" could not be delivered to the page";
+  t+=".";
+  if(s.messages===0) t+=" Nothing has arrived from the connected input yet.";
+  else if(ui===0) t+=" Data reaches Rust but not the page.";
+  return t;
+}
+async function pollDiag() {
+  if(!tinvoke||!midiNames.in) { $("diag").textContent=""; return; }
+  try { $("diag").textContent=diagText(await tinvoke("midi_input_stats"),uiEvents); }
+  catch(err) { $("diag").textContent="Input diagnostics unavailable: restart the app so the Rust side is rebuilt."; }
+}
+setInterval(pollDiag,1000);
+/* ===DIAG-END===  */
+if(tevent?.listen) tevent.listen("midi-message",e=>{
+  const bytes=e.payload.bytes; if(!bytes||!bytes.length) return;
+  lastRx=Date.now(); uiEvents++;
+  if(!(bytes.length===1&&bytes[0]>=0xF8)) monitorLog(bytes[0]===0xF0||bytes[0]<0x80?"SysEx data  "+bytes.length+" bytes":hex(bytes.slice(0,8)));
+  assemble(bytes);
+});
+
+async function request(format,label) {
+  if(!midiNames.out||!midiNames.in) return say("Connect both the MIDI output and input first.");
+  const ch=Math.max(1,Math.min(16,Number($("devChannel").value)||1))-1;
+  const bytes=[0xF0,0x43,0x20|ch,format,0xF7];
+  const r=await call("midi_send_message",{bytes}); if(!r) return;
+  monitorLog("→ requested "+label+": "+hex(bytes));
+  say("Requested "+label+"…");
+  clearTimeout(replyTimer);
+  replyTimer=setTimeout(()=>say("No reply to the "+label+" request. Check the input cable, SYS INFO = available, memory protect, and the channel."),6000);
+}
+$("reqBank").onclick=()=>request(0x09,"32-voice bank");
+$("reqVoice").onclick=()=>request(0x00,"single voice");
+/* ===TEST-BEGIN=== */
+const devChannel0=()=>Math.max(1,Math.min(16,Number($("devChannel").value)||1))-1;
+$("testNote").onclick=async()=>{
+  if(!midiNames.out) return say("Connect the MIDI output first.");
+  const ch=devChannel0();
+  if(!await call("midi_send_message",{bytes:[0x90|ch,60,100]})) return;
+  monitorLog("→ note on, channel "+(ch+1)+", note 60");
+  say("Playing C4 on channel "+(ch+1)+". If you hear nothing: switch position, cables, the synth's receive channel.");
+  setTimeout(()=>call("midi_send_message",{bytes:[0x80|ch,60,0]}),500);
+};
+$("allNotesOff").onclick=async()=>{
+  if(!midiNames.out) return say("Connect the MIDI output first.");
+  const ch=devChannel0();
+  if(await call("midi_send_message",{bytes:[0xB0|ch,123,0]})) { monitorLog("→ all notes off, channel "+(ch+1)); say("All notes off sent."); }
+};
+/* ===TEST-END=== */
+
+
+/* ---------- library UI ---------- */
+let groupOpen=(()=>{try{return JSON.parse(localStorage.getItem("fm-ui-groups")||"{}");}catch{return {};}})(), lastSelected=null;
+const saveGroups=()=>{try{localStorage.setItem("fm-ui-groups",JSON.stringify(groupOpen));}catch{}};
+let saveTimer=null;
+function persistLibrary() {
+  if(!tinvoke||!libReady) return;
+  clearTimeout(saveTimer);
+  saveTimer=setTimeout(async()=>{
+    try { await tinvoke("library_save",{json:JSON.stringify({format:"fm-studio-library",version:1,voices:library.voices})}); }
+    catch(err) { say("Auto-save failed: "+err); }
+  },400);
+}
+let libReady=false;
+const currentVoice=()=>library.voices.find(v=>v.id===selectedId);
+function renderLibrary() {
+  const q=$("search").value.toLowerCase(), host=$("voiceList"), sel=currentVoice();
+  host.innerHTML="";
+  if(selectedId!==lastSelected) { lastSelected=selectedId; if(sel) { groupOpen[sel.bank]=true; saveGroups(); } }
+  groupNames().forEach(g=>{
+    const items=groupVoices(g);
+    const shown=items.map((v,i)=>({v,i,name:dxName(v.raw.slice(118,128))})).filter(x=>(x.name+" "+g).toLowerCase().includes(q));
+    if(!shown.length) return;
+    const d=document.createElement("details"); d.className="group"; d.open=q?true:(groupOpen[g]??false);
+    const sm=document.createElement("summary"); sm.textContent=g+" ("+items.length+")"; d.appendChild(sm);
+    shown.forEach(({v,i,name})=>{
+      const b=document.createElement("button"); b.className="voice"+(v.id===selectedId?" selected":"");
+      b.textContent=String(i+1).padStart(2,"0")+"  "+name; b.onclick=()=>{ selectedId=v.id; renderLibrary(); renderVoice(); };
+      d.appendChild(b);
+    });
+    d.ontoggle=()=>{ if(!q) { groupOpen[g]=d.open; saveGroups(); } };
+    host.appendChild(d);
+  });
+  $("libInfo").textContent=library.voices.length?library.voices.length+" voice(s) in "+groupNames().length+" group(s). Auto-saved.":"The library is empty. Request a bank or open a .syx file, then press Add to library.";
+}
+const cd=(x,max)=>x>max?max+"*":String(x);
+function renderVoice() {
+  const v=currentVoice(), host=$("voiceDetail"); host.innerHTML="";
+  if(!v) { $("voiceTitle").textContent="Voice"; host.innerHTML='<span class="muted">Select a voice in the library.</span>'; return; }
+  const d=describeVoice(v.raw), slot=groupVoices(v.bank).indexOf(v)+1;
+  $("voiceTitle").textContent=d.name+"  ·  "+v.bank+" #"+slot;
+  const kv=document.createElement("div"); kv.className="kv";
+  const item=(k,val)=>{ const s=document.createElement("span"); const b=document.createElement("b"); b.textContent=k+" "; s.append(b,String(val)); kv.appendChild(s); };
+  item("Algorithm",d.algorithm); item("Feedback",d.feedback); item("Osc key sync",d.oscSync?"on":"off");
+  item("Transpose",transposeName(Math.min(d.transpose,48))+" ("+d.transpose+")");
+  item("LFO wave",LFO_WAVES[d.lfo.wave]??d.lfo.wave); item("LFO speed",cd(d.lfo.speed,99)); item("LFO delay",cd(d.lfo.delay,99));
+  item("LFO PMD",cd(d.lfo.pmd,99)); item("LFO AMD",cd(d.lfo.amd,99)); item("LFO sync",d.lfo.sync?"on":"off"); item("LFO PMS",d.lfo.pms);
+  item("Pitch EG rates",d.pitchEg.rates.map(x=>cd(x,99)).join(" ")); item("Pitch EG levels",d.pitchEg.levels.map(x=>cd(x,99)).join(" "));
+  host.appendChild(kv);
+  const t=document.createElement("table"); t.className="params";
+  const cols=["OP","R1","R2","R3","R4","L1","L2","L3","L4","Out","Mode","Coarse","Fine","Det","Vel","AMS","RS","BP","LD","RD","LC","RC"];
+  const hr=t.insertRow(); cols.forEach(c=>{ const th=document.createElement("th"); th.textContent=c; hr.appendChild(th); });
+  d.ops.forEach(o=>{
+    const r=t.insertRow();
+    [o.n,...o.rates.map(x=>cd(x,99)),...o.levels.map(x=>cd(x,99)),cd(o.ol,99),o.fixed?"fixed":"ratio",o.coarse,o.fine,o.detune-7,o.kvs,o.ams,o.rs,
+      cd(o.bp,99),cd(o.ld,99),cd(o.rd,99),CURVES[o.lc],CURVES[o.rc]].forEach(x=>{ r.insertCell().textContent=x; });
+  });
+  host.appendChild(t);
+  const note=document.createElement("p"); note.className="status";
+  note.textContent="Read-only view decoded from the voice's raw bytes (* = above the usual 0-99 range). Operators are listed 1 to 6 from the top row of the dump; compare with the synth's display.";
+  host.appendChild(note);
+}
+$("search").oninput=renderLibrary;
+$("addLib").onclick=()=>{
+  if(!lastDump) return;
+  const base=(lastSource||"capture").replace(/\.syx$/i,"");
+  const res=importDump(lastDump,base), added=res.filter(r=>r.status==="added");
+  if(!res.length) return say("No DX7 voices found in that dump.");
+  if(added.length) { selectedId=groupVoices(added[0].bank)[0].id; persistLibrary(); }
+  renderLibrary(); renderVoice();
+  say(res.map(r=>r.status==="added"?"Added "+r.count+" voice(s) to '"+r.bank+"'":"'"+r.bank+"' is already in the library").join("; ")+".");
+};
+$("exportVoice").onclick=()=>{ const v=currentVoice(); if(v) saveBytes(buildVoiceMessage(v.raw),dxName(v.raw.slice(118,128)).replace(/[^a-z0-9_-]/gi,"_")+".syx"); else say("Select a voice first."); };
+$("exportBank").onclick=()=>{
+  const v=currentVoice(); if(!v) return say("Select a voice first.");
+  const g=groupVoices(v.bank); if(g.length!==32) return say("Bank export needs exactly 32 voices; '"+v.bank+"' has "+g.length+".");
+  saveBytes(buildBankMessage(g.map(x=>x.raw)),v.bank.replace(/[^a-z0-9_-]/gi,"_")+".syx");
+};
+$("deleteGroup").onclick=async()=>{
+  const v=currentVoice(); if(!v) return say("Select a voice first.");
+  const ok=tdialog?.ask?await tdialog.ask("Delete the group '"+v.bank+"' ("+groupVoices(v.bank).length+" voices) from the library?",{title:"FM Studio"}):confirm("Delete the group '"+v.bank+"'?");
+  if(!ok) return;
+  library.voices=library.voices.filter(x=>x.bank!==v.bank); selectedId=library.voices[0]?.id??null;
+  persistLibrary(); renderLibrary(); renderVoice(); say("Deleted '"+v.bank+"'.");
+};
+async function libraryInit() {
+  if(!tinvoke) { libReady=false; return; }
+  try {
+    const r=await tinvoke("library_load");
+    if(r.json!==null) {
+      const data=JSON.parse(r.json);
+      if(!Array.isArray(data.voices)) throw Error("unrecognised library file");
+      library.voices=data.voices.filter(v=>v&&Array.isArray(v.raw)&&v.raw.length===128&&typeof v.bank==="string"&&v.id);
+      selectedId=library.voices[0]?.id??null; renderLibrary(); renderVoice();
+      say("Library loaded from "+r.path+" ("+library.voices.length+" voices).");
+    }
+    libReady=true;
+  } catch(err) { say("Could not read the saved library ("+(err.message||err)+"). Auto-save is off so the file is not overwritten."); }
+}
+
+/* ===SEND-BEGIN=== */
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const VERIFY_FIRST_DELAY_MS=4000, VERIFY_WAIT_MS=5000, VERIFY_ATTEMPTS=3;   // the synth can be busy storing a received bank
+let pendingVerify=null;
+function checkVerify(msg) {                         // called with every complete SysEx received
+  if(!pendingVerify) return;
+  const p=parseDx7(msg); if(!p.raws||p.raws.length!==32) return;
+  const {raws,done}=pendingVerify; pendingVerify=null;
+  const r=compareBanks(raws,p.raws), slots=ds=>ds.map(d=>d.slot).join(", ");
+  let text;
+  if(r.exact) text="Verified: the synth holds exactly this bank (32 voices).";
+  else if(r.same) text="Verified, ignoring unused bits: "+r.diffs.length+" voice(s) differ only in bits the format doesn't use (slots "+slots(r.diffs)+").";
+  else { const real=r.diffs.filter(d=>!d.unusedBitsOnly);
+    text="MISMATCH: "+real.length+" voice(s) differ (slots "+slots(real)+"). If nothing changed at all, check memory protect and the synth's receive channel."; }
+  say(text); monitorLog(text); if(done) done();
+}
+async function verifyAgainst(raws) {                // requests the bank up to VERIFY_ATTEMPTS times
+  for(let i=0;i<VERIFY_ATTEMPTS;i++) {
+    let finished=false;
+    const got=new Promise(res=>{ pendingVerify={raws,done:()=>{ finished=true; res(); }}; });
+    await request(0x09,i?"read-back (attempt "+(i+1)+" of "+VERIFY_ATTEMPTS+")":"read-back of the bank");
+    await Promise.race([got,sleep(VERIFY_WAIT_MS)]);
+    if(finished) return true;
+    pendingVerify=null; monitorLog("no read-back yet (attempt "+(i+1)+" of "+VERIFY_ATTEMPTS+")");
+  }
+  say("No read-back after "+VERIFY_ATTEMPTS+" requests, so the send could not be verified. Check, in order: the MIDI switch position, SYS INFO available and memory protect off on the synth (they may need setting again after a power cycle), the channel, and the cables. 'Play test note' checks the path to the synth; 'Verify bank on synth' retries later.");
+  return false;
+}
+function selectedBank() {                           // the 32 raw voices of the selected group, or null (with a message)
+  const v=currentVoice(); if(!v) { say("Select a voice in the group you want to use."); return null; }
+  const g=groupVoices(v.bank);
+  if(g.length!==32) { say("A bank has exactly 32 voices; '"+v.bank+"' has "+g.length+"."); return null; }
+  return {name:v.bank,raws:g.map(x=>x.raw)};
+}
+async function verifyBankNow() {
+  const b=selectedBank(); if(!b) return;
+  if(!midiNames.out||!midiNames.in) return say("Connect both the MIDI output and input first.");
+  say("Reading the synth's bank back to compare it with '"+b.name+"' …");
+  await verifyAgainst(b.raws);
+}
+async function sendBank() {
+  const b=selectedBank(); if(!b) return;
+  if(!midiNames.out) return say("Connect the MIDI output first.");
+  const verify=$("verifyBank").checked;
+  if(verify&&!midiNames.in) return say("Connect the MIDI input too, or untick 'verify by reading back'.");
+  const raws=b.raws;
+  if(raws.some(r=>r.length!==128||r.some(x=>x<0||x>0x7F))) return say("Some voice data is not valid 7-bit MIDI data, so nothing was sent.");
+  const ch=Math.max(1,Math.min(16,Number($("devChannel").value)||1))-1;
+  const q="Send the 32 voices of '"+b.name+"' to the synth on channel "+(ch+1)+"? This OVERWRITES all 32 voices in its memory. "+
+    "Memory protect must be OFF and the synth's receive channel must match.";
+  const yes=tdialog?.ask?await tdialog.ask(q,{title:"FM Studio"}):confirm(q);
+  if(!yes) return say("Send cancelled.");
+  const msg=buildBankMessage(raws,ch);
+  $("sendBank").disabled=true;
+  try {
+    say("Sending 32 voices ("+msg.length+" bytes) …");
+    if(!await call("midi_send_message",{bytes:msg})) return;
+    monitorLog("→ sent bank '"+b.name+"' ("+msg.length+" bytes, channel "+(ch+1)+")");
+    if(!verify) return say("Sent "+msg.length+" bytes. Not verified: check the synth.");
+    say("Sent. Giving the synth a few seconds to store it, then reading the bank back …");
+    await sleep(VERIFY_FIRST_DELAY_MS);             // 4 KB takes over a second at MIDI speed, plus the synth's own storing time
+    await verifyAgainst(raws);
+  } finally { $("sendBank").disabled=false; }
+}
+$("sendBank").onclick=sendBank;
+$("verifyNow").onclick=verifyBankNow;
+/* ===SEND-END=== */
+
+/* ---------- files ---------- */
+async function saveBytes(bytes,name) {
+  if(tinvoke&&tdialog?.save) {
+    try {
+      const path=await tdialog.save({defaultPath:name,filters:[{name:"SysEx",extensions:["syx"]}]});
+      if(!path) return say("Save cancelled.");
+      await tinvoke("write_binary_file",{path,bytes}); say("Saved "+path);
+    } catch(err) { say("Save failed: "+(err.message||err)); }
+    return;
+  }
+  const url=URL.createObjectURL(new Blob([new Uint8Array(bytes)]));
+  const a=document.createElement("a"); a.href=url; a.download=name; a.click(); URL.revokeObjectURL(url);
+}
+$("saveSyx").onclick=()=>{ if(lastDump) saveBytes(lastDump,"dump.syx"); };
+$("openSyx").onclick=async()=>{
+  if(tinvoke&&tdialog?.open) {
+    try {
+      const path=await tdialog.open({multiple:false,filters:[{name:"SysEx",extensions:["syx"]}]});
+      if(path) showDump(await tinvoke("read_binary_file",{path}),"Opened "+String(path).replace(/^.*[\\/]/,""));
+    } catch(err) { say("Open failed: "+(err.message||err)); }
+  } else $("syxInput").click();
+};
+$("syxInput").onchange=async e=>{
+  const f=e.target.files[0]; if(!f) return;
+  try { showDump([...new Uint8Array(await f.arrayBuffer())],"Opened "+f.name); }
+  catch(err) { say("Open failed: "+(err.message||err)); }
+  finally { e.target.value=""; }
+};
+$("clearMonitor").onclick=()=>{ logLines.length=0; $("monitor").textContent=""; };
+
+updateStatus();
+if(tinvoke) refreshPorts();
+renderLibrary(); renderVoice(); libraryInit();
+</script>
+</body>
+</html>
